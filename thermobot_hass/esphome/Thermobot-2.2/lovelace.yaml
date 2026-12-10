@@ -1,0 +1,329 @@
+
+---
+
+## 📄 lovelace.yaml
+
+```yaml
+# ==============================================================================
+# Lovelace dashboard: Boiler Monitor
+# Импорт: Settings -> Dashboards -> + Add -> Edit -> Raw configuration editor
+#
+# Требования:
+#   - HACS + Mushroom cards (рекомендуется). Без mushroom — см. комментарии
+#     "STD" рядом с карточками.
+#   - Префикс entity_id: boiler_monitor.
+#     Если меняли devicename — сделайте Find & Replace.
+#   - 5 датчиков + 3 дельты (см. README).
+# ==============================================================================
+
+title: Boiler
+views:
+  - title: Boiler
+    path: boiler
+    icon: mdi:fire
+    theme: Mushroom
+    badges: []
+    cards:
+
+      # ------------------------------------------------------------------------
+      # 1. Статус: сводная авария + fault + Wi-Fi + uptime
+      # ------------------------------------------------------------------------
+      - type: custom:mushroom-template-card
+        primary: >-
+          {% if is_state('binary_sensor.boiler_monitor_temperature_alarm', 'on') %}
+            ⚠️ АВАРИЯ
+          {% elif is_state('binary_sensor.boiler_monitor_temperature_sensor_fault', 'on') %}
+            ⚠️ Нет связи с датчиком
+          {% else %}
+            ✅ Всё в норме
+          {% endif %}
+        secondary: >-
+          Wi-Fi {{ states('sensor.boiler_monitor_wifi_signal') }} dBm ·
+          up {{ states('sensor.boiler_monitor_uptime') }}
+        icon: >-
+          {% if is_state('binary_sensor.boiler_monitor_temperature_alarm', 'on') %}
+            mdi:alert
+          {% elif is_state('binary_sensor.boiler_monitor_temperature_sensor_fault', 'on') %}
+            mdi:thermometer-off
+          {% else %}
+            mdi:check-circle
+          {% endif %}
+        icon_color: >-
+          {% if is_state('binary_sensor.boiler_monitor_temperature_alarm', 'on') %}
+            red
+          {% elif is_state('binary_sensor.boiler_monitor_temperature_sensor_fault', 'on') %}
+            orange
+          {% else %}
+            green
+          {% endif %}
+        layout: horizontal
+        fill_container: true
+        tap_action:
+          action: more-info
+          entity: binary_sensor.boiler_monitor_temperature_alarm
+
+      # ------------------------------------------------------------------------
+      # 2. Кнопка "Acknowledge" + "Restart" (быстрый доступ)
+      # STD: замените на type: button
+      # ------------------------------------------------------------------------
+      - type: horizontal-stack
+        cards:
+          - type: custom:mushroom-template-card
+            primary: Заглушить
+            icon: mdi:bell-off
+            icon_color: >-
+              {% if is_state('binary_sensor.boiler_monitor_temperature_alarm', 'on') %}
+                red
+              {% else %}
+                disabled
+              {% endif %}
+            layout: vertical
+            tap_action:
+              action: call-service
+              service: button.press
+              target:
+                entity_id: button.boiler_monitor_acknowledge_alarm
+          - type: custom:mushroom-template-card
+            primary: Перезапуск
+            icon: mdi:restart
+            icon_color: blue
+            layout: vertical
+            tap_action:
+              action: call-service
+              service: button.press
+              target:
+                entity_id: button.boiler_monitor_restart
+              confirmation:
+                text: Перезагрузить Boiler Monitor?
+          - type: custom:mushroom-template-card
+            primary: Beep
+            icon: mdi:bell-ring
+            icon_color: amber
+            layout: vertical
+            tap_action:
+              action: call-service
+              service: button.press
+              target:
+                entity_id: button.boiler_monitor_beep_test
+
+      # ------------------------------------------------------------------------
+      # 3. Пять температур — большие gauges
+      # STD: type: gauge с attributes (name/unit/min/max/severity)
+      # ------------------------------------------------------------------------
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: custom:mushroom-template-card
+            primary: OUT
+            secondary: >-
+              {{ states('sensor.boiler_monitor_outdoor_temperature') }} °C
+            icon: mdi:weather-partly-cloudy
+            icon_color: >-
+              {% set t = states('sensor.boiler_monitor_outdoor_temperature') | float(-99) %}
+              {% if t < -10 %}blue
+              {% elif t < 0 %}light-blue
+              {% elif t < 15 %}teal
+              {% elif t < 25 %}green
+              {% else %}orange{% endif %}
+            layout: horizontal
+            fill_container: true
+            tap_action:
+              action: more-info
+              entity: sensor.boiler_monitor_outdoor_temperature
+
+          - type: custom:mushroom-template-card
+            primary: BSU (подача котла)
+            secondary: >-
+              {{ states('sensor.boiler_monitor_boiler_supply_temperature') }} °C
+            icon: mdi:fire
+            icon_color: >-
+              {% set t = states('sensor.boiler_monitor_boiler_supply_temperature') | float(-99) %}
+              {% if t < 30 %}blue
+              {% elif t < 50 %}teal
+              {% elif t < 70 %}orange
+              {% else %}red{% endif %}
+            layout: horizontal
+            fill_container: true
+            tap_action:
+              action: more-info
+              entity: sensor.boiler_monitor_boiler_supply_temperature
+
+          - type: custom:mushroom-template-card
+            primary: RET (обратка)
+            secondary: >-
+              {{ states('sensor.boiler_monitor_return_temperature') }} °C
+            icon: mdi:thermometer
+            icon_color: >-
+              {% set t = states('sensor.boiler_monitor_return_temperature') | float(-99) %}
+              {% if t < 55 %}red
+              {% elif t < 60 %}orange
+              {% elif t < 80 %}green
+              {% else %}teal{% endif %}
+            layout: horizontal
+            fill_container: true
+            tap_action:
+              action: more-info
+              entity: sensor.boiler_monitor_return_temperature
+
+          - type: custom:mushroom-template-card
+            primary: HFL (в контур)
+            secondary: >-
+              {{ states('sensor.boiler_monitor_heating_flow_temperature') }} °C
+            icon: mdi:radiator
+            icon_color: >-
+              {% set t = states('sensor.boiler_monitor_heating_flow_temperature') | float(-99) %}
+              {% if t < 30 %}blue
+              {% elif t < 55 %}teal
+              {% elif t < 80 %}green
+              {% else %}red{% endif %}
+            layout: horizontal
+            fill_container: true
+            tap_action:
+              action: more-info
+              entity: sensor.boiler_monitor_heating_flow_temperature
+
+          - type: custom:mushroom-template-card
+            primary: AUG (шнек)
+            secondary: >-
+              {{ states('sensor.boiler_monitor_auger_temperature') }} °C
+            icon: mdi:rotate-right
+            icon_color: >-
+              {% set t = states('sensor.boiler_monitor_auger_temperature') | float(-99) %}
+              {% if t < 40 %}green
+              {% elif t < 55 %}orange
+              {% else %}red{% endif %}
+            layout: horizontal
+            fill_container: true
+            tap_action:
+              action: more-info
+              entity: sensor.boiler_monitor_auger_temperature
+
+      # ------------------------------------------------------------------------
+      # 4. Три дельты — компактная строка
+      # ------------------------------------------------------------------------
+      - type: custom:mushroom-template-card
+        primary: Дельты
+        secondary: >-
+          B {{ states('sensor.boiler_monitor_boiler_delta_temperature') }} ·
+          Y {{ states('sensor.boiler_monitor_bypass_delta_temperature') }} ·
+          C {{ states('sensor.boiler_monitor_circuit_delta_temperature') }} °C
+        icon: mdi:delta
+        icon_color: >-
+          {% set b = states('sensor.boiler_monitor_boiler_delta_temperature') | float(0) %}
+          {% if b < 0 %}red
+          {% elif b < 5 %}amber
+          {% elif b < 25 %}green
+          {% else %}orange{% endif %}
+        layout: horizontal
+        fill_container: true
+        multiline_secondary: true
+        tap_action:
+          action: more-info
+          entity: sensor.boiler_monitor_boiler_delta_temperature
+
+      # ------------------------------------------------------------------------
+      # 5. Ручное управление: режим дисплея, яркость, звук
+      # STD: type: entities с input_select / input_number
+      # ------------------------------------------------------------------------
+      - type: entities
+        title: Дисплей и звук
+        show_header_toggle: false
+        entities:
+          - entity: select.boiler_monitor_display_mode
+            name: Режим дисплея
+          - entity: number.boiler_monitor_display_page_time
+            name: Время страницы
+          - entity: number.boiler_monitor_display_brightness
+            name: Яркость
+          - type: divider
+          - entity: switch.boiler_monitor_sound
+            name: Звук (mute)
+          - entity: number.boiler_monitor_sound_volume
+            name: Громкость
+          - entity: number.boiler_monitor_sound_frequency
+            name: Частота
+          - entity: number.boiler_monitor_sound_duration
+            name: Длительность
+          - type: divider
+          - entity: number.boiler_monitor_alarm_repeat_interval
+            name: Интервал повтора
+
+      # ------------------------------------------------------------------------
+      # 6. Калибровка (свёрнуто в "Дополнительно")
+      # ------------------------------------------------------------------------
+      - type: entities
+        title: Калибровка датчиков
+        show_header_toggle: false
+        entities:
+          - entity: number.boiler_monitor_outdoor_calibration
+          - entity: number.boiler_monitor_supply_calibration
+          - entity: number.boiler_monitor_return_calibration
+          - entity: number.boiler_monitor_auger_calibration
+          - entity: number.boiler_monitor_heating_flow_calibration
+
+      # ------------------------------------------------------------------------
+      # 7. Пороги аварий (свёрнуто)
+      # ------------------------------------------------------------------------
+      - type: entities
+        title: Пороги аварий
+        show_header_toggle: false
+        entities:
+          - entity: number.boiler_monitor_outdoor_alarm_low
+          - entity: number.boiler_monitor_outdoor_alarm_high
+          - entity: number.boiler_monitor_supply_alarm_low
+          - entity: number.boiler_monitor_supply_alarm_high
+          - entity: number.boiler_monitor_return_alarm_low
+          - entity: number.boiler_monitor_return_alarm_high
+          - entity: number.boiler_monitor_auger_alarm_low
+          - entity: number.boiler_monitor_auger_alarm_high
+          - entity: number.boiler_monitor_heating_flow_alarm_low
+          - entity: number.boiler_monitor_heating_flow_alarm_high
+
+      # ------------------------------------------------------------------------
+      # 8. История за 24 часа — все 5 температур
+      # STD: тот же type: history-graph, работает и без mushroom
+      # ------------------------------------------------------------------------
+      - type: history-graph
+        title: Температуры за 24 часа
+        hours_to_show: 24
+        refresh_interval: 60
+        entities:
+          - entity: sensor.boiler_monitor_outdoor_temperature
+            name: OUT
+          - entity: sensor.boiler_monitor_boiler_supply_temperature
+            name: BSU
+          - entity: sensor.boiler_monitor_return_temperature
+            name: RET
+          - entity: sensor.boiler_monitor_heating_flow_temperature
+            name: HFL
+          - entity: sensor.boiler_monitor_auger_temperature
+            name: AUG
+
+      # ------------------------------------------------------------------------
+      # 9. История дельт за 24 часа
+      # ------------------------------------------------------------------------
+      - type: history-graph
+        title: Дельты за 24 часа
+        hours_to_show: 24
+        refresh_interval: 60
+        entities:
+          - entity: sensor.boiler_monitor_boiler_delta_temperature
+            name: Boiler
+          - entity: sensor.boiler_monitor_bypass_delta_temperature
+            name: Bypass
+          - entity: sensor.boiler_monitor_circuit_delta_temperature
+            name: Circuit
+
+      # ------------------------------------------------------------------------
+      # 10. Быстрый переход на страницу «Настройки устройства»
+      # ------------------------------------------------------------------------
+      - type: custom:mushroom-template-card
+        primary: Настройки устройства
+        secondary: "Диагностика, OTA, фабричный сброс"
+        icon: mdi:cog
+        icon_color: grey
+        layout: horizontal
+        tap_action:
+          action: navigate
+          navigation_path: /config/devices/device/boiler_monitor

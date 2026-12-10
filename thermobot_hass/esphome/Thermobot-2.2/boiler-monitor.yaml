@@ -6,9 +6,10 @@
 # Board:       Thermobot-2.2
 # Manufacturer: 42unita.ru (https://www.42unita.ru)
 # Device Name: Boiler Monitor
-# Purpose:     Solid-fuel boiler monitoring: 5 x DS18B20 (outdoor air, supply,
-#              return, auger, hopper air) with manual calibration per sensor,
-#              3-digit 7-segment display with automatic sensor carousel,
+# Purpose:     Solid-fuel boiler monitoring: 5 x DS18B20 (outdoor air,
+#              boiler supply before bypass, boiler return, auger,
+#              heating flow after bypass mixing) with manual calibration per
+#              sensor, 3-digit 7-segment display with automatic sensor carousel,
 #              per-sensor temperature alarm (low/high) with repeating buzzer
 #              signal, LED status indication, Wi-Fi connectivity with
 #              boot/connect audible/visual alerts.
@@ -16,16 +17,19 @@
 # Outputs:     LED on GPIO2, passive buzzer on GPIO12 (software PWM: adjustable
 #              volume, frequency and duration), TM1637 3-digit display on
 #              GPIO4 (CLK) / GPIO5 (DIO).
-# Inputs:      None: the device has no hardware buttons. The display is
-#              controlled from Home Assistant / the web UI (see below).
+# Inputs:      "Reset" button on GPIO14 (INPUT_PULLUP, active low), found in the
+#              stock firmware dump. Hold it for 3-10 s = factory reset of the
+#              saved settings (calibration, limits, sound, display) with a
+#              beep and LED blink as confirmation. The display is controlled
+#              from Home Assistant / the web UI.
 # ==============================================================================
-# Display (no buttons -> fully automatic, configured through entities):
+# Display (automatic, configured through entities):
 #   * Lamp test "888" for 1.5 s after power-up.
 #   * "Display mode" = Auto: every sensor is shown in turn. Each page is a short
-#     LABEL (Out / SUP / rEt / Aug / Hop) followed by the VALUE, e.g. "23.5".
+#     LABEL (OUT / BSU / RET / AUG / HFL) followed by the VALUE, e.g. "23.5".
 #     The page time is set with "Display page time".
-#   * "Display mode" = Outdoor / Supply / Return / Auger / Hopper: only that
-#     sensor is shown (its label is still flashed periodically).
+#   * "Display mode" = Outdoor / Supply / Return / Auger / Heating flow: only
+#     that sensor is shown (its label is still flashed periodically).
 #   * Alarm override: while any sensor is out of its limits the display shows
 #     only the sensors in alarm, and their value BLINKS. This works in every
 #     mode, so a fixed page can never hide an alarm.
@@ -33,6 +37,29 @@
 #     and "Err" afterwards.
 #   * Values: -9.9...99.9 with one decimal, otherwise rounded to an integer.
 #   * "Display brightness" (1-8) is adjustable.
+# ==============================================================================
+# Hydraulics / delta sensors (see the template sensors below):
+#   * Boiler delta  = supply - return  (boiler efficiency, typical 10..25 C)
+#   * Bypass delta  = supply - flow    (how much the bypass cools the flow)
+#   * Circuit delta = flow   - return  (actual heat emission of the circuit)
+#   * Identity: boiler delta = bypass delta + circuit delta (useful sanity check).
+# ==============================================================================
+# Stock-firmware dump analysis (dump-3s-4mb.bin, ESP8266, 4 MB, DIO 40 MHz):
+#   * The dump is the original Thermobot firmware (Arduino core 2.2.2, Telegram
+#     bot, ONE sensor, Telegram text "Podacha kotla" = Supply). It stores no
+#     DS18B20 ROM addresses, so addr_* below still have to be read from the log.
+#   * Settings taken over from the stock EEPROM into the Supply sensor defaults:
+#     low limit 20.0 C, high limit 70.0 C, calibration +2.0 C.
+#   * Pins: only GPIO14 is confirmed by the dump (pinMode(14, INPUT_PULLUP) +
+#     digitalRead(14) x6 with delay(300) = button). GPIO0/2/4/5/12 are NOT
+#     confirmed: the stock code passes them through variables/library objects.
+#     Check them against the board schematic.
+#   * Stock Wi-Fi AP channel 11 -> wifi.ap.channel. MAC 24:D7:EB:EB:C7:C7 is the
+#     same after flashing (keep the DHCP reservation).
+#   * Stock values NOT taken over (see notes at the substitutions): alarm
+#     interval 1000 s, sound OFF, Wi-Fi reload every 360 min.
+#   * First flash over serial: erase the flash completely first. The stock
+#     EEPROM holds the Wi-Fi password and the Telegram token in clear text.
 # ==============================================================================
 # DS18B20 addresses: all five sensors share one bus, so each needs its address.
 # Temporarily set "logger: level: DEBUG", flash, read the addresses from the
@@ -61,13 +88,15 @@ substitutions:
   # GPIO4 / GPIO5: TM1637 CLK / DIO.
   pin_tm_clk: GPIO4
   pin_tm_dio: GPIO5
+  # GPIO14: button to GND, internal pull-up (seen in the stock firmware dump).
+  pin_button: GPIO14
 
   # addresses ds18b20 (dallas_temp)
-  addr_outdoor: "0x0000000000000128" #требует замены
-  addr_supply: "0x0000000000000228" #требует замены
-  addr_return: "0x0000000000000328" #требует замены
-  addr_auger: "0x0000000000000428" #требует замены
-  addr_hopper: "0x0000000000000528" #требует замены
+  addr_outdoor: "0x6d000000c94d0428" #белый    - улица (OUT)
+  addr_supply:  "0x5800000014bce128" #оранжевый - подача после котла до байпаса (BSU)
+  addr_return:  "0xde00000022be9528" #желтый    - обратка перед котлом (RET)
+  addr_auger:   "0xf800000023e79f28" #зеленый   - шнек (AUG)
+  addr_flow:    "0xcc0000001582bf28" #синий     - подача в контур после байпаса (HFL, бывш. hopper)
 
   temp_update_interval: 10s
 
@@ -76,22 +105,25 @@ substitutions:
   cal_supply_default: "0"
   cal_return_default: "0"
   cal_auger_default: "0"
-  cal_hopper_default: "0"
+  cal_flow_default: "0"
 
   # temperature alarm defaults per sensor, °C (adjustable later from HA / web UI).
   # -55 / 125 is the whole DS18B20 range, i.e. that limit never triggers.
-  # Auger and hopper limits are only starting values: set them according to the
-  # boiler manual (overheating of the auger / hopper means a burn-back risk).
+  # Auger limits: overheat of the auger = burn-back risk (see boiler manual).
+  # Heating-flow limits: 10..80 is a typical safe range for a mixed heating
+  # circuit - adjust for your system (underfloor <= 55 C, radiators <= 80 C,
+  # freeze protection ~ +5..+10 C).
   alarm_outdoor_low_default: "-55"
   alarm_outdoor_high_default: "125"
-  alarm_supply_low_default: "5"
-  alarm_supply_high_default: "90"
+  alarm_supply_low_default: "20" # stock firmware low limit (was 5 here)
+  alarm_supply_high_default: "70" # stock firmware high limit (was 90 here)
   alarm_return_low_default: "5"
   alarm_return_high_default: "90"
   alarm_auger_low_default: "-55"
   alarm_auger_high_default: "60"
-  alarm_hopper_low_default: "-55"
-  alarm_hopper_high_default: "50"
+  alarm_flow_low_default: "10"
+  alarm_flow_high_default: "80"
+  # Stock firmware used 1000 s; 60 s kept on purpose (auger burn-back alarm).
   alarm_interval_default: "60"
 
   # buzzer defaults (adjustable later from Home Assistant / web UI).
@@ -108,22 +140,22 @@ substitutions:
   # Set to "true" if the display module is mounted upside down.
   display_inverted: "false"
   # Sensor labels: at most 3 characters (3-digit display).
-  label_outdoor: "Out"
-  label_supply: "SUP"
-  label_return: "rEt"
-  label_auger: "Aug"
-  label_hopper: "Hop"
+  label_outdoor: "OUT"
+  label_supply: "BSU"
+  label_return: "RET"
+  label_auger: "AUG"
+  label_flow: "HFL"
 
 esphome:
   name: ${devicename}
   friendly_name: ${devicefriendlyname}
   name_add_mac_suffix: false
-  comment: "Thermobot-2.2: 5 x DS18B20, 3-digit display, per-sensor alarm, buzzer, LED"
+  comment: "Thermobot-2.2: 5 x DS18B20 (OUT/BSU/RET/AUG/HFL), 3-digit display, per-sensor alarm, buzzer, LED"
   # Set this to the area that is actually used in Home Assistant.
   area: "Boiler room"
   project:
     name: "dmitry-reva.thermobot_boiler_monitor"
-    version: "1.0.0"
+    version: "1.2.0"
   min_version: "2026.9.1"
   on_boot:
     - then:
@@ -162,6 +194,7 @@ wifi:
   ap:
     ssid: ${devicefriendlyname}
     password: ${web_server_pass}
+    channel: 11 # same channel as the stock firmware AP
   on_connect:
     then:
       - script.execute: beep
@@ -215,7 +248,7 @@ sensor:
   - platform: dallas_temp
     one_wire_id: bus_onewire
     address: ${addr_supply}
-    name: "Supply temperature"
+    name: "Boiler supply temperature"
     id: supply_temp
     filters:
       # Optional smoothing (see the note above).
@@ -256,17 +289,17 @@ sensor:
 
   - platform: dallas_temp
     one_wire_id: bus_onewire
-    address: ${addr_hopper}
-    name: "Hopper air temperature"
-    id: hopper_temp
+    address: ${addr_flow}
+    name: "Heating flow temperature"
+    id: flow_temp
     filters:
       # Optional smoothing (see the note above).
       - lambda: |-
-          float c = id(cal_hopper).state;
+          float c = id(cal_flow).state;
           return std::isnan(c) ? x : x + c;
     update_interval: ${temp_update_interval}
     accuracy_decimals: 2
-    icon: "mdi:temperature-celsius"
+    icon: "mdi:radiator"
 
   # dBm, signal_strength, measurement and diagnostic are the platform defaults.
   - platform: wifi_signal
@@ -282,14 +315,21 @@ sensor:
     update_interval: 300s
     icon: "mdi:timer"
 
-  # Difference between supply and return; useful for boiler diagnostics.
+  # ---------------------------------------------------------------------------
+  # Delta temperatures (diagnostics of the hydraulic layout)
+  #   boiler delta  = supply - return  (boiler efficiency, typical 10..25 C)
+  #   bypass delta  = supply - flow    (bypass mixing, ~0 = bypass fully open)
+  #   circuit delta = flow   - return  (actual heat emission of the circuit)
+  # Identity: boiler delta = bypass delta + circuit delta.
+  # All three return NaN when any of their source sensors is NaN.
+  # ---------------------------------------------------------------------------
   - platform: template
-    name: "Delta temperature"
+    name: "Boiler delta temperature"
     id: delta_temp
     unit_of_measurement: "°C"
     device_class: temperature_delta
     state_class: measurement
-    accuracy_decimals: 2
+    accuracy_decimals: 1
     update_interval: 30s
     icon: "mdi:thermometer-chevron-up"
     lambda: |-
@@ -298,9 +338,39 @@ sensor:
       }
       return id(supply_temp).state - id(return_temp).state;
 
+  - platform: template
+    name: "Bypass delta temperature"
+    id: bypass_delta_temp
+    unit_of_measurement: "°C"
+    device_class: temperature_delta
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    icon: "mdi:thermometer-chevron-up"
+    lambda: |-
+      if (std::isnan(id(supply_temp).state) || std::isnan(id(flow_temp).state)) {
+        return NAN;
+      }
+      return id(supply_temp).state - id(flow_temp).state;
+
+  - platform: template
+    name: "Circuit delta temperature"
+    id: circuit_delta_temp
+    unit_of_measurement: "°C"
+    device_class: temperature_delta
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    icon: "mdi:thermometer-chevron-up"
+    lambda: |-
+      if (std::isnan(id(flow_temp).state) || std::isnan(id(return_temp).state)) {
+        return NAN;
+      }
+      return id(flow_temp).state - id(return_temp).state;
+
 # ------------------------------------------------------------------------------
-# 3-digit 7-segment display (TM1637). No buttons: the carousel is automatic and
-# configured with "Display mode", "Display page time" and "Display brightness".
+# 3-digit 7-segment display (TM1637). The carousel is automatic and configured
+# with "Display mode", "Display page time" and "Display brightness".
 # ------------------------------------------------------------------------------
 display:
   - platform: tm1637
@@ -328,13 +398,13 @@ display:
 
       static const char *const labels[5] = {
         "${label_outdoor}", "${label_supply}", "${label_return}",
-        "${label_auger}", "${label_hopper}"};
+        "${label_auger}", "${label_flow}"};
       const float temp[5] = {
         id(outdoor_temp).state, id(supply_temp).state, id(return_temp).state,
-        id(auger_temp).state, id(hopper_temp).state};
+        id(auger_temp).state, id(flow_temp).state};
       const bool alarm[5] = {
         id(alarm_outdoor).state, id(alarm_supply).state, id(alarm_return).state,
-        id(alarm_auger).state, id(alarm_hopper).state};
+        id(alarm_auger).state, id(alarm_flow).state};
 
       // Pages of the carousel: sensors in alarm have priority over any mode.
       int list[5];
@@ -440,17 +510,17 @@ binary_sensor:
              (t < id(alarm_auger_low).state || t > id(alarm_auger_high).state);
 
   - platform: template
-    name: "Hopper alarm"
-    id: alarm_hopper
+    name: "Heating flow alarm"
+    id: alarm_flow
     device_class: problem
     icon: "mdi:thermometer-alert"
     filters:
       - delayed_on: 5s
       - delayed_off: 30s
     lambda: |-
-      float t = id(hopper_temp).state;
+      float t = id(flow_temp).state;
       return !std::isnan(t) &&
-             (t < id(alarm_hopper_low).state || t > id(alarm_hopper_high).state);
+             (t < id(alarm_flow_low).state || t > id(alarm_flow_high).state);
 
   # Summary alarm: any of the five sensors is out of its limits. Starts and
   # stops the local signal (alarm_loop).
@@ -465,7 +535,7 @@ binary_sensor:
     lambda: |-
       return id(alarm_outdoor).state || id(alarm_supply).state ||
              id(alarm_return).state || id(alarm_auger).state ||
-             id(alarm_hopper).state;
+             id(alarm_flow).state;
     on_press:
       then:
         - script.execute: alarm_loop
@@ -485,7 +555,7 @@ binary_sensor:
              std::isnan(id(supply_temp).state) ||
              std::isnan(id(return_temp).state) ||
              std::isnan(id(auger_temp).state) ||
-             std::isnan(id(hopper_temp).state);
+             std::isnan(id(flow_temp).state);
     filters:
       # Ignore the first 90 s after boot while the probes are still starting.
       - delayed_on: 90s
@@ -494,6 +564,32 @@ binary_sensor:
   - platform: status
     name: "Status"
     entity_category: diagnostic
+
+  # "Reset" button of the board (GPIO14, active low). Hold 3-10 s to reset the
+  # saved settings to the defaults of this file. If pressing it simply reboots
+  # the board, it is wired to the hardware RST pin and GPIO14 never sees it.
+  - platform: gpio
+    name: "Reset button"
+    id: user_button
+    pin:
+      number: ${pin_button}
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    entity_category: diagnostic
+    icon: "mdi:restart-alert"
+    on_click:
+      min_length: 3s
+      max_length: 10s
+      then:
+        # Confirmation, then reset (settings only; Wi-Fi comes from this file).
+        - script.execute: blink_led
+        - script.execute: beep
+        - delay: 1s
+        - button.press: factory_reset_btn
 
 select:
   # Display mode replaces the missing hardware buttons.
@@ -506,7 +602,7 @@ select:
       - "Supply"
       - "Return"
       - "Auger"
-      - "Hopper"
+      - "Heating flow"
     initial_option: "Auto"
     optimistic: true
     restore_value: true
@@ -572,14 +668,14 @@ number:
     icon: "mdi:thermometer-plus"
 
   - platform: template
-    name: "Hopper calibration"
-    id: cal_hopper
+    name: "Heating flow calibration"
+    id: cal_flow
     min_value: -10
     max_value: 10
     step: 0.1
     unit_of_measurement: "°C"
     mode: box
-    initial_value: ${cal_hopper_default}
+    initial_value: ${cal_flow_default}
     optimistic: true
     restore_value: true
     entity_category: config
@@ -707,30 +803,30 @@ number:
     icon: "mdi:thermometer-high"
 
   - platform: template
-    name: "Hopper alarm low"
-    id: alarm_hopper_low
+    name: "Heating flow alarm low"
+    id: alarm_flow_low
     min_value: -55
     max_value: 125
     step: 0.1
     unit_of_measurement: "°C"
     device_class: temperature
     mode: box
-    initial_value: ${alarm_hopper_low_default}
+    initial_value: ${alarm_flow_low_default}
     optimistic: true
     restore_value: true
     entity_category: config
     icon: "mdi:thermometer-low"
 
   - platform: template
-    name: "Hopper alarm high"
-    id: alarm_hopper_high
+    name: "Heating flow alarm high"
+    id: alarm_flow_high
     min_value: -55
     max_value: 125
     step: 0.1
     unit_of_measurement: "°C"
     device_class: temperature
     mode: box
-    initial_value: ${alarm_hopper_high_default}
+    initial_value: ${alarm_flow_high_default}
     optimistic: true
     restore_value: true
     entity_category: config
@@ -896,6 +992,14 @@ button:
     name: "Restart"
     entity_category: diagnostic
 
+  # Resets the stored settings to the defaults of this file and reboots.
+  # Internal: only the physical "Reset" button can trigger it, so it cannot be
+  # pressed by accident from Home Assistant.
+  - platform: factory_reset
+    name: "Factory reset"
+    id: factory_reset_btn
+    internal: true
+
   - platform: safe_mode
     name: "Safe mode"
     entity_category: diagnostic
@@ -939,6 +1043,8 @@ script:
           level: !lambda |-
             float v = id(sound_volume).state;
             if (std::isnan(v)) v = 100.0f;
+            if (v < 0.0f)   v = 0.0f;
+            if (v > 100.0f) v = 100.0f;
             // amplitude of a square wave ~ sin(pi * duty): volume 100 % -> duty 50 %
             return std::asin(v / 100.0f) / 3.14159265f;
       - delay: !lambda |-
@@ -968,7 +1074,10 @@ script:
           then:
             - script.execute: blink_led
             - script.execute: beep
-            - delay: !lambda 'return (uint32_t) (id(alarm_interval).state * 1000);'
+            - delay: !lambda |-
+                float v = id(alarm_interval).state;
+                if (std::isnan(v) || v < 1.0f) v = 1.0f;
+                return (uint32_t) (v * 1000.0f);
 
   # Safe stop used by "Acknowledge alarm" and on_release.
   # Stopping scripts alone could leave the PWM output at a non-zero duty, so

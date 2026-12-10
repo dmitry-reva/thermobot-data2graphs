@@ -1,24 +1,177 @@
+# ==============================================================================
 # Автоматизация: уведомление о тревоге (HA 2024.10+ синтаксис).
-# Замените notify.notify на вашу службу, например notify.mobile_app_<телефон>.
+#
+# Замените notify.notify на вашу службу:
+#   - Android / iOS Companion App: notify.mobile_app_<устройство>
+#   - Telegram:                   notify.telegram или notify.telegram_bot
+#   - Группа:                     notify.boiler_alarm (создать в notify.yaml)
+#
+# ⚠️ Начиная с HA 2024.6 notify.notify — legacy-служба. Без настроенной
+# группы уведомлений она падает (continue_on_error: true скроет ошибку, но
+# сообщение не придёт). Явно укажите ваш notify.<service>.
+# ==============================================================================
+
 alias: Boiler Monitor - температурная тревога
-description: Сообщает, какие датчики вышли за границы
-mode: single
+description: >-
+  Сообщает, какие датчики вышли за границы (↑/↓) или потеряны.
+  Замените notify.notify на вашу службу.
+
+mode: queued
+max: 5
+
 triggers:
+  # --- 1. Авария по температуре (датчик уже имеет delayed_on: 5 s) ---
   - trigger: state
     entity_id: binary_sensor.boiler_monitor_temperature_alarm
     to: "on"
-    for: "00:00:30"
+    for: "00:00:10"
+    id: alarm
+
+  # --- 2. Потеря связи с датчиком (датчик имеет delayed_on: 90 s) ---
+  - trigger: state
+    entity_id: binary_sensor.boiler_monitor_temperature_sensor_fault
+    to: "on"
+    for: "00:01:00"
+    id: fault
+
+  # --- 3. Все аварии сняты (опционально, можно удалить) ---
+  - trigger: state
+    entity_id: binary_sensor.boiler_monitor_temperature_alarm
+    to: "off"
+    for: "00:05:00"
+    id: clear
+
+conditions: []
+
 actions:
-  - action: notify.notify
-    data:
-      title: "Котёл: температурная тревога"
+  # ---------------------------------------------------------------------------
+  # Таблица датчиков: имя, бинарный сенсор аварии, сенсор температуры,
+  # порог low, порог high.
+  # ---------------------------------------------------------------------------
+  - variables:
+      sensors:
+        - { name: "Улица (OUT)",
+            alarm: binary_sensor.boiler_monitor_outdoor_alarm,
+            temp:  sensor.boiler_monitor_outdoor_temperature,
+            low:   number.boiler_monitor_outdoor_alarm_low,
+            high:  number.boiler_monitor_outdoor_alarm_high }
+        - { name: "Подача котла (BSU)",
+            alarm: binary_sensor.boiler_monitor_supply_alarm,
+            temp:  sensor.boiler_monitor_boiler_supply_temperature,
+            low:   number.boiler_monitor_supply_alarm_low,
+            high:  number.boiler_monitor_supply_alarm_high }
+        - { name: "Обратка (RET)",
+            alarm: binary_sensor.boiler_monitor_return_alarm,
+            temp:  sensor.boiler_monitor_return_temperature,
+            low:   number.boiler_monitor_return_alarm_low,
+            high:  number.boiler_monitor_return_alarm_high }
+        - { name: "Шнек (AUG)",
+            alarm: binary_sensor.boiler_monitor_auger_alarm,
+            temp:  sensor.boiler_monitor_auger_temperature,
+            low:   number.boiler_monitor_auger_alarm_low,
+            high:  number.boiler_monitor_auger_alarm_high }
+        - { name: "Подача в контур (HFL)",
+            alarm: binary_sensor.boiler_monitor_heating_flow_alarm,
+            temp:  sensor.boiler_monitor_heating_flow_temperature,
+            low:   number.boiler_monitor_heating_flow_alarm_low,
+            high:  number.boiler_monitor_heating_flow_alarm_high }
+
+  # ---------------------------------------------------------------------------
+  # Заголовок уведомления — зависит от причины срабатывания
+  # ---------------------------------------------------------------------------
+  - variables:
+      title: >-
+        {% if trigger.id == 'fault' -%}
+          Котёл: потерян датчик
+        {%- elif trigger.id == 'clear' -%}
+          Котёл: тревога снята
+        {%- else -%}
+          Котёл: температурная тревога
+        {%- endif %}
+
+  # ---------------------------------------------------------------------------
+  # Текст уведомления
+  #   - alarm:  список датчиков в аварии со стрелкой ↑/↓ и порогами
+  #   - fault:  список датчиков с недействительным состоянием
+  #   - clear:  подтверждение снятия
+  # ---------------------------------------------------------------------------
+  - variables:
       message: >-
-        {% set items = [
-          ('Улица', 'binary_sensor.boiler_monitor_outdoor_alarm', 'sensor.boiler_monitor_outdoor_temperature'),
-          ('Подача', 'binary_sensor.boiler_monitor_supply_alarm', 'sensor.boiler_monitor_supply_temperature'),
-          ('Возврат', 'binary_sensor.boiler_monitor_return_alarm', 'sensor.boiler_monitor_return_temperature'),
-          ('Шнек', 'binary_sensor.boiler_monitor_auger_alarm', 'sensor.boiler_monitor_auger_temperature'),
-          ('Бункер', 'binary_sensor.boiler_monitor_hopper_alarm', 'sensor.boiler_monitor_hopper_air_temperature')] %}
-        {% for name, alarm, temp in items if is_state(alarm, 'on') -%}
-        {{ name }}: {{ states(temp) }} °C{{ ', ' if not loop.last else '' }}
-        {%- endfor %}
+        {%- if trigger.id == 'fault' -%}
+          {%- set ns = namespace(names=[]) -%}
+          {%- for s in sensors if not is_number(states(s.temp)) -%}
+            {%- set ns.names = ns.names + [s.name] -%}
+          {%- endfor -%}
+          {%- if ns.names | count > 0 -%}
+            Потеряна связь: {{ ns.names | join(', ') }}
+          {%- else -%}
+            Датчик вернулся в строй
+          {%- endif -%}
+
+        {%- elif trigger.id == 'clear' -%}
+          Все датчики вернулись в норму
+
+        {%- else -%}
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for s in sensors if is_state(s.alarm, 'on') -%}
+            {%- set t  = states(s.temp) -%}
+            {%- set lo = states(s.low) -%}
+            {%- set hi = states(s.high) -%}
+            {%- set arrow = '' -%}
+            {%- if is_number(t) -%}
+              {%- if t | float(0) > hi | float(999)  -%}{%- set arrow = ' ↑' -%}
+              {%- elif t | float(0) < lo | float(-999) -%}{%- set arrow = ' ↓' -%}
+              {%- endif -%}
+            {%- endif -%}
+            {%- set ns.lines = ns.lines + [
+              s.name ~ ': ' ~ t ~ ' °C' ~ arrow ~ ' (норма ' ~ lo ~ '…' ~ hi ~ ')'
+            ] -%}
+          {%- endfor -%}
+          {{ ns.lines | join('\n') }}
+        {%- endif -%}
+
+  # ---------------------------------------------------------------------------
+  # 1) Push на телефон
+  #    Android: ttl, priority, channel, color, notification_icon — работают.
+  #    iOS: используйте data.push.interruption-level (см. ниже).
+  # ---------------------------------------------------------------------------
+  - action: notify.notify          # ← заменить на notify.mobile_app_<телефон>
+    continue_on_error: true
+    data:
+      title: "{{ title }}"
+      message: "{{ message }}"
+      data:
+        # Android
+        ttl: 0
+        priority: high
+        channel: boiler_alarm
+        color: red
+        notification_icon: mdi:fire-alert
+        # iOS (раскомментируйте для iOS)
+        # push:
+        #   interruption-level: time-sensitive
+        #   sound:
+        #     name: default
+        #     critical: 1
+        #     volume: 1.0
+
+  # ---------------------------------------------------------------------------
+  # 2) Persistent notification в HA UI — видно, даже если телефон offline
+  # ---------------------------------------------------------------------------
+  - action: persistent_notification.create
+    continue_on_error: true
+    data:
+      title: "{{ title }}"
+      message: "{{ message }}"
+      notification_id: boiler_alarm
+
+  # ---------------------------------------------------------------------------
+  # 3) При снятии тревоги — убрать persistent notification
+  # ---------------------------------------------------------------------------
+  - if:
+      - condition: trigger
+        id: clear
+    then:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: boiler_alarm
