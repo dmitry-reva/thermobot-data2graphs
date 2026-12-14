@@ -30,7 +30,7 @@ substitutions:
   api_key: !secret api_key
   # addresses ds18b20 (dallas_temp)
   addr_supply: "0x00000000b34d1328" #требует замены
-  addr_return: "0xb7000000cb2eb328" #требует замены
+  addr_return: "0x00000000cb2eb328" #требует замены
   # manual calibration offsets, °C (adjustable later from Home Assistant / web UI)
   # supply: 3.5 is the offset that was previously hard-coded in the sensor filter
   cal_supply_default: "3.5"

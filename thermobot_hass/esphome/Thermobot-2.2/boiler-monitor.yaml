@@ -92,11 +92,11 @@ substitutions:
   pin_button: GPIO14
 
   # addresses ds18b20 (dallas_temp)
-  addr_outdoor: "0x6d000000c94d0428" #белый    - улица (OUT)
-  addr_supply:  "0x5800000014bce128" #оранжевый - подача после котла до байпаса (BSU)
-  addr_return:  "0xde00000022be9528" #желтый    - обратка перед котлом (RET)
-  addr_auger:   "0xf800000023e79f28" #зеленый   - шнек (AUG)
-  addr_flow:    "0xcc0000001582bf28" #синий     - подача в контур после байпаса (HFL, бывш. hopper)
+  addr_outdoor: "0x00000000c94d0428" #белый    - улица (OUT)
+  addr_supply:  "0x0000000014bce128" #оранжевый - подача после котла до байпаса (BSU)
+  addr_return:  "0x0000000022be9528" #желтый    - обратка перед котлом (RET)
+  addr_auger:   "0x0000000023e79f28" #зеленый   - шнек (AUG)
+  addr_flow:    "0x000000001582bf28" #синий     - подача в контур после байпаса (HFL, бывш. hopper)
 
   temp_update_interval: 10s
 
